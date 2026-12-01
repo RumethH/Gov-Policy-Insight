@@ -23,12 +23,45 @@ load_dotenv()
 
 PROJECT_ROOT = Path(__file__).resolve().parents[2]
 FLASHRANK_DIR = PROJECT_ROOT / "flashrank_models"
-LLM_MODEL = "gemini-flash-latest"
+# Flash-Lite: the full Flash model's free tier allows only ~5 requests/minute (each question
+# uses 2), and it regularly ran past serverless time limits. Override with GEMINI_MODEL.
+LLM_MODEL = "gemini-flash-lite-latest"
 
 try:
-    from google.api_core.exceptions import ResourceExhausted
+    # ResourceExhausted (gRPC) subclasses TooManyRequests (REST); both are HTTP 429.
+    # Timeouts and 503s are treated the same way: the model is busy, so fall back or
+    # tell the visitor to retry rather than returning a 500.
+    from google.api_core.exceptions import DeadlineExceeded, ServiceUnavailable, TooManyRequests
+    _CAPACITY_ERRORS: tuple = (TooManyRequests, DeadlineExceeded, ServiceUnavailable)
 except ImportError:  # pragma: no cover
-    ResourceExhausted = None  # type: ignore[assignment,misc]
+    _CAPACITY_ERRORS = ()
+
+import concurrent.futures as _futures
+
+# Gemini calls run here so each can be given a hard wall-clock limit. On a 429 the
+# client sleeps for Google's suggested retry delay (often 30-60 s) before raising,
+# which would blow a serverless function's time limit; the deadline cuts that short.
+_LLM_EXECUTOR = _futures.ThreadPoolExecutor(max_workers=8, thread_name_prefix="gemini")
+
+
+class LLMDeadlineExceeded(RuntimeError):
+    """A Gemini call didn't finish within its time budget (usually a rate limit)."""
+
+
+def _deadline(name: str, default: float) -> float:
+    try:
+        return float(os.getenv(name, str(default)))
+    except ValueError:
+        return default
+
+
+def _call_with_deadline(fn, seconds: float):
+    future = _LLM_EXECUTOR.submit(fn)
+    try:
+        return future.result(timeout=seconds)
+    except _futures.TimeoutError:
+        future.cancel()
+        raise LLMDeadlineExceeded(f"call exceeded {seconds:.0f}s")
 
 
 def redaction_enabled() -> bool:
@@ -47,7 +80,7 @@ def rewrite_count() -> int:
 
 
 def _is_quota_error(exc: BaseException) -> bool:
-    """True if exc, or anything it wraps, is a Gemini quota/rate-limit error.
+    """True if exc, or anything it wraps, is a Gemini quota, rate-limit or capacity error.
 
     The embeddings client re-raises ResourceExhausted wrapped in GoogleGenerativeAIError,
     so the cause chain has to be walked rather than checking the outer type only.
@@ -56,22 +89,34 @@ def _is_quota_error(exc: BaseException) -> bool:
     current: Optional[BaseException] = exc
     while current is not None and id(current) not in seen:
         seen.add(id(current))
-        if ResourceExhausted and isinstance(current, ResourceExhausted):
+        if isinstance(current, LLMDeadlineExceeded):
+            return True
+        if _CAPACITY_ERRORS and isinstance(current, _CAPACITY_ERRORS):
             return True
         current = current.__cause__ or current.__context__
     return False
 
 
 def _gemini_llm(api_key: Optional[str] = None) -> ChatGoogleGenerativeAI:
-    kwargs = {"google_api_key": api_key} if api_key else {}
+    kwargs: Dict[str, Any] = {"google_api_key": api_key} if api_key else {}
+    # Optional tuning, mainly for serverless hosts with a hard request time limit:
+    #   GEMINI_MODEL           model name (default: gemini-flash-lite-latest)
+    #   GEMINI_TRANSPORT       "rest" or "grpc" (client default: grpc)
+    #   GEMINI_THINKING_BUDGET thinking tokens; 0 disables thinking on models that allow it
+    transport = os.getenv("GEMINI_TRANSPORT")
+    if transport:
+        kwargs["transport"] = transport
+    thinking_budget = os.getenv("GEMINI_THINKING_BUDGET")
+    if thinking_budget not in (None, ""):
+        kwargs["thinking_budget"] = int(thinking_budget)
     return ChatGoogleGenerativeAI(
-        model=LLM_MODEL,
+        model=os.getenv("GEMINI_MODEL", LLM_MODEL),
         temperature=0,
         convert_system_message_to_human=True,
         # The client retries quota errors with exponential backoff (6 tries by default),
         # which can outlast a serverless request. Fail fast and use the fallback instead.
         max_retries=1,
-        timeout=40,
+        timeout=float(os.getenv("GEMINI_TIMEOUT_SECONDS", "25")),
         **kwargs,
     )
 
@@ -249,8 +294,20 @@ class RAGChain:
         text. If api_key is provided, request-scoped LLM/embedding instances are used.
         """
         import concurrent.futures
+        import time
+
+        timings: List[str] = []
+        started = last = time.perf_counter()
+
+        def _mark(stage: str) -> None:
+            nonlocal last
+            now = time.perf_counter()
+            timings.append(f"{stage}={now - last:.2f}s")
+            last = now
 
         def _respond(result: Dict[str, Any]):
+            if timings:
+                print(f"⏱ pipeline total={time.perf_counter() - started:.2f}s " + " ".join(timings))
             if stream:
                 return _word_stream(result["answer"]), result.get("citations", [])
             return result
@@ -260,8 +317,9 @@ class RAGChain:
                 msg = "Your API key's quota is also exhausted. Please try again later or use a different key."
             else:
                 msg = (
-                    "We've hit our daily demo budget cap! "
-                    "To continue exploring, paste your own Google Gemini API key in the sidebar."
+                    "The demo has reached its free AI usage limit for the moment. "
+                    "Please try again in a minute, or paste your own Google Gemini API key "
+                    "in the sidebar to keep exploring."
                 )
             return _respond({"answer": msg, "citations": [], "metadata": {"quota_exceeded": True, "user_key_used": user_key_used}})
 
@@ -286,15 +344,19 @@ class RAGChain:
         # Pre-compute query embedding once to save API calls
         query_embedding = None
         try:
-            query_embedding = _embeddings.embed_query(query)
+            query_embedding = _call_with_deadline(
+                lambda: _embeddings.embed_query(query), _deadline("EMBED_DEADLINE_SECONDS", 8)
+            )
         except Exception as e:
             if _is_quota_error(e):
                 return _quota_response(bool(api_key))
             print(f"⚠️ Embedding generation failed: {type(e).__name__}")
+        _mark("embed")
 
         # 1. Semantic Cache Check (cached answers are redacted again as defence in depth)
         try:
             cached_response = self.cache.get(query, query_embedding=query_embedding)
+            _mark("cache_get")
             if cached_response:
                 cached_response = dict(cached_response)
                 cached_response["answer"] = self._redact(cached_response.get("answer", ""))
@@ -304,12 +366,23 @@ class RAGChain:
 
         # 2. Multi-Query Rewrite
         try:
-            queries = self.rewrite_query(query, llm=_llm) if _llm else self.rewrite_query(query)
+            queries = _call_with_deadline(
+                (lambda: self.rewrite_query(query, llm=_llm)) if _llm else (lambda: self.rewrite_query(query)),
+                _deadline("REWRITE_DEADLINE_SECONDS", 8),
+            )
         except Exception as e:
-            if _is_quota_error(e) and not fallback_llm:
+            # A definite 429 means generation would be refused too, so answer at once.
+            # A slow rewrite (deadline) just loses the extra phrasings.
+            if (
+                _is_quota_error(e)
+                and not isinstance(e, LLMDeadlineExceeded)
+                and not isinstance(e, DeadlineExceeded)
+                and not fallback_llm
+            ):
                 return _quota_response(bool(api_key))
             print(f"⚠️ Query rewrite failed: {type(e).__name__}. Falling back to original query.")
             queries = [query]
+        _mark("rewrite")
 
         # 3. Parallel Retrieval
         all_docs = []
@@ -337,26 +410,36 @@ class RAGChain:
 
         # 4. Throttled Re-ranking (Limit input to top 15 docs for speed)
         docs_to_rerank = unique_docs[:15]
+        _mark("retrieve")
         ranked_docs = self.rerank_docs(query, docs_to_rerank)
+        _mark("rerank")
 
         # 5. Generate the full answer (top 5 re-ranked docs), falling back on quota errors
         gen_kwargs = {"llm": _llm} if _llm else {}
         try:
-            response = self.generate_response(query, ranked_docs[:5], stream=False, **gen_kwargs)
+            response = _call_with_deadline(
+                lambda: self.generate_response(query, ranked_docs[:5], stream=False, **gen_kwargs),
+                _deadline("GENERATE_DEADLINE_SECONDS", 30),
+            )
         except Exception as e:
             if not _is_quota_error(e):
                 raise
             if not fallback_llm:
                 return _quota_response(bool(api_key))
             try:
-                response = self.generate_response(query, ranked_docs[:5], stream=False, llm=fallback_llm)
+                response = _call_with_deadline(
+                    lambda: self.generate_response(query, ranked_docs[:5], stream=False, llm=fallback_llm),
+                    _deadline("GENERATE_DEADLINE_SECONDS", 30),
+                )
                 response["metadata"] = {"fallback_model": True}
             except Exception as fallback_exc:
                 print(f"⚠️ Fallback LLM failed: {type(fallback_exc).__name__}")
                 return _quota_response(False)
+        _mark("generate")
 
         # 6. Redact PII before the answer is cached or leaves the backend
         response["answer"] = self._redact(response.get("answer", ""))
+        _mark("redact")
 
         # 7. Cache only non-empty, already-redacted answers
         if response.get("answer", "").strip():
@@ -366,6 +449,7 @@ class RAGChain:
                 print(f"⚠️ Cache write failed: {type(e).__name__}")
         else:
             print("⚠️ Warning: Empty response generated. Not caching.")
+        _mark("cache_set")
 
         return _respond(response)
 

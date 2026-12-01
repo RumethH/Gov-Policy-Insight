@@ -17,3 +17,6 @@ Screenshot 2026-05-30 at 6.02.39*.png
 supervisord.conf
 pytest.ini
 
+.vercel
+.env*
+!.env.example

@@ -213,3 +213,10 @@ def test_rate_limiter_degrades_to_memory_when_redis_fails() -> None:
     limiter = auth.RateLimiter(redis=BrokenRedis())
     assert limiter.hit("k", 1, 60)[0] is True
     assert limiter.hit("k", 1, 60)[0] is False
+
+
+@pytest.mark.security
+def test_successful_logins_do_not_use_up_the_attempt_limit(api) -> None:
+    limit, _ = auth.AUTH_ATTEMPTS
+    for _ in range(limit + 3):
+        assert api.post("/api/auth", json={"passcode": "test-passcode"}).status_code == 200

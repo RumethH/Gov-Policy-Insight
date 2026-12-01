@@ -149,7 +149,7 @@ def handle_user_prompt(prompt: str) -> None:
             st.markdown(final_text)
             if metadata.get("quota_exceeded") and not metadata.get("user_key_used"):
                 st.warning(
-                    "Daily demo budget reached. "
+                    "The demo has hit its free AI usage limit for now. "
                     "Add your own Google Gemini API key in the sidebar to keep exploring."
                 )
             from components.chat_thread import _render_citations
