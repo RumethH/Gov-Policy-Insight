@@ -1,0 +1,13 @@
+# Everything needed locally: backend runtime, Streamlit UI, ingestion and tests.
+-r requirements.txt
+-r frontend/requirements.txt
+
+# Ingestion (PDF → ChromaDB) and index export
+langchain==0.3.30
+langchain-community==0.3.31
+chromadb==1.5.9
+pypdf==6.11.0
+
+# Tests
+pytest==8.3.3
+pytest-mock==3.14.0
