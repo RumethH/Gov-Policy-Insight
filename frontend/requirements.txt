@@ -1,0 +1,4 @@
+# Streamlit UI only (thin HTTP client to the backend). Streamlit Community Cloud
+# installs this file because it sits next to the app entrypoint.
+streamlit==1.50.0
+requests==2.32.5

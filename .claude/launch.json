@@ -1,0 +1,17 @@
+{
+  "version": "0.0.1",
+  "configurations": [
+    {
+      "name": "backend",
+      "runtimeExecutable": "/usr/bin/env",
+      "runtimeArgs": ["CACHE_DB_PATH=./chroma_db/cache.sqlite", ".venv/bin/uvicorn", "backend.main:app", "--port", "8000"],
+      "port": 8000
+    },
+    {
+      "name": "streamlit",
+      "runtimeExecutable": "/usr/bin/env",
+      "runtimeArgs": ["CHATGPI_API_BASE_URL=http://localhost:8000", ".venv/bin/streamlit", "run", "frontend/app.py", "--server.port", "8501", "--server.headless", "true"],
+      "port": 8501
+    }
+  ]
+}

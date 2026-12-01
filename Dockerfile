@@ -18,11 +18,12 @@ RUN apt-get update && apt-get install -y \
 
 # Copy requirements first to leverage Docker cache
 COPY requirements.txt .
+COPY frontend/requirements.txt frontend/requirements.txt
 
 # Upgrade pip, setuptools and wheel to optimize build and resource usage
 # Then install dependencies
 RUN pip install --no-cache-dir --upgrade pip setuptools wheel && \
-    pip install --no-cache-dir -r requirements.txt
+    pip install --no-cache-dir -r requirements.txt -r frontend/requirements.txt
 
 # Copy the rest of the application code
 COPY . .

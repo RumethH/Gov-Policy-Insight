@@ -1,5 +1,6 @@
 import os
 import sys
+from pathlib import Path
 from typing import List, Dict, Any, Optional
 from dotenv import load_dotenv
 
@@ -8,59 +9,117 @@ sys.path.append(os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(
 
 # Import necessary LangChain and other components
 from langchain_google_genai import ChatGoogleGenerativeAI, GoogleGenerativeAIEmbeddings
-from langchain_community.vectorstores import Chroma
-from langchain.prompts import ChatPromptTemplate
+from langchain_core.prompts import ChatPromptTemplate
 from langchain_core.documents import Document
 from flashrank import Ranker, RerankRequest
 
 from backend.core.security import SecurityManager
-from backend.core.cache import SemanticCache
+from backend.core.cache import build_cache
+from backend.core.vectorstore import EMBEDDING_MODEL, NumpyVectorStore
+from backend.core.fallback import build_fallback_llm
+from backend.core.settings import is_production
 
 load_dotenv()
+
+PROJECT_ROOT = Path(__file__).resolve().parents[2]
+FLASHRANK_DIR = PROJECT_ROOT / "flashrank_models"
+LLM_MODEL = "gemini-flash-latest"
+
+try:
+    from google.api_core.exceptions import ResourceExhausted
+except ImportError:  # pragma: no cover
+    ResourceExhausted = None  # type: ignore[assignment,misc]
+
+
+def redaction_enabled() -> bool:
+    """PII redaction can only be switched off outside production."""
+    if is_production():
+        return True
+    return os.getenv("PII_REDACTION_ENABLED", "true").lower() == "true"
+
+
+def rewrite_count() -> int:
+    """How many query variants to generate (0 disables the rewrite LLM call)."""
+    try:
+        return max(0, min(5, int(os.getenv("REWRITE_COUNT", "2"))))
+    except ValueError:
+        return 2
+
+
+def _is_quota_error(exc: BaseException) -> bool:
+    """True if exc, or anything it wraps, is a Gemini quota/rate-limit error.
+
+    The embeddings client re-raises ResourceExhausted wrapped in GoogleGenerativeAIError,
+    so the cause chain has to be walked rather than checking the outer type only.
+    """
+    seen = set()
+    current: Optional[BaseException] = exc
+    while current is not None and id(current) not in seen:
+        seen.add(id(current))
+        if ResourceExhausted and isinstance(current, ResourceExhausted):
+            return True
+        current = current.__cause__ or current.__context__
+    return False
+
+
+def _gemini_llm(api_key: Optional[str] = None) -> ChatGoogleGenerativeAI:
+    kwargs = {"google_api_key": api_key} if api_key else {}
+    return ChatGoogleGenerativeAI(
+        model=LLM_MODEL,
+        temperature=0,
+        convert_system_message_to_human=True,
+        # The client retries quota errors with exponential backoff (6 tries by default),
+        # which can outlast a serverless request. Fail fast and use the fallback instead.
+        max_retries=1,
+        timeout=40,
+        **kwargs,
+    )
+
+
+class _Chunk:
+    def __init__(self, content: str):
+        self.content = content
+
+
+def _word_stream(text: str):
+    words = text.split(" ")
+    for i, word in enumerate(words):
+        yield _Chunk(word + (" " if i < len(words) - 1 else ""))
+
 
 class RAGChain:
     def __init__(self):
         """
         Initialize the RAG components:
-        1. LLM (Gemini)
-        2. Vector Store (ChromaDB)
+        1. Embeddings + read-only vector index (exported from ChromaDB)
+        2. LLM (Gemini), plus an optional free fallback LLM
         3. Re-ranker (FlashRank)
         4. Security Manager
         5. Semantic Cache
         """
-        # 1. Initialize Embeddings
-        self.embeddings = GoogleGenerativeAIEmbeddings(model="models/gemini-embedding-001")
+        self.embeddings = GoogleGenerativeAIEmbeddings(model=EMBEDDING_MODEL)
+        self.vectorstore = NumpyVectorStore(embedding_function=self.embeddings)
 
-        # 2. Load Vector Store
-        self.persist_directory = os.getenv("CHROMA_DB_PATH", "./chroma_db")
-        self.vectorstore = Chroma(
-            persist_directory=self.persist_directory,
-            embedding_function=self.embeddings
-        )
+        self.llm = _gemini_llm()
+        self.fallback_llm = build_fallback_llm()
 
-        # 3. Initialize LLM
-        self.llm = ChatGoogleGenerativeAI(
-            model="gemini-flash-latest",
-            temperature=0,
-            convert_system_message_to_human=True
-        )
+        # The model ships with the deployment; never download at runtime.
+        self.ranker = Ranker(cache_dir=str(FLASHRANK_DIR))
 
-        # 4. Initialize FlashRank Ranker
-        self.ranker = Ranker(cache_dir="flashrank_models")
-
-        # 5. Initialize Security Manager
         self.security = SecurityManager()
-
-        # 6. Initialize Semantic Cache
-        self.cache = SemanticCache()
+        self.cache = build_cache()
 
     def rewrite_query(self, query: str, llm=None) -> List[str]:
         """
         Multi-Query approach: Generate multiple versions of the user query to improve retrieval.
         """
+        count = rewrite_count()
+        if count == 0:
+            return [query]
+
         _llm = llm or self.llm
         prompt = ChatPromptTemplate.from_template("""
-        You are an AI language model assistant. Your task is to generate five
+        You are an AI language model assistant. Your task is to generate {count}
         different versions of the given user question to retrieve relevant documents from a vector
         database. By generating multiple perspectives on the user question, your goal is to help
         the user overcome some of the limitations of the distance-based similarity search.
@@ -70,14 +129,14 @@ class RAGChain:
         """)
 
         chain = prompt | _llm
-        response = chain.invoke({"question": query})
-        
-        # Split by newline and clean up
-        queries = [q.strip() for q in response.content.split("\n") if q.strip()]
+        response = chain.invoke({"question": query, "count": count})
+
+        # Split by newline, clean up, and cap at the configured count
+        queries = [q.strip() for q in response.content.split("\n") if q.strip()][:count]
         # Include original query
         if query not in queries:
             queries.append(query)
-            
+
         return queries
 
     def retrieve_docs(self, query: str, k: int = 10, query_embedding: Optional[List[float]] = None) -> List[Any]:
@@ -118,7 +177,7 @@ class RAGChain:
                 page_content=res["text"],
                 metadata=res["meta"]
             ))
-        
+
         return ranked_docs
 
     def generate_response(self, query: str, context_docs: List[Any], stream: bool = False, llm=None) -> Any:
@@ -132,7 +191,7 @@ class RAGChain:
         ])
 
         prompt = ChatPromptTemplate.from_template("""
-        You are a helpful policy assistant specializing in NSW Government policies. 
+        You are a helpful policy assistant specializing in NSW Government policies.
         Your goal is to provide accurate information based ONLY on the provided context.
 
         Instructions:
@@ -176,98 +235,80 @@ class RAGChain:
                 "citations": citations
             }
 
+    def _redact(self, text: str) -> str:
+        if redaction_enabled() and text:
+            return self.security.redact_pii(text)
+        return text
+
     def run(self, query: str, stream: bool = False, api_key: Optional[str] = None) -> Any:
         """
         The main entry point for the RAG pipeline.
-        Optimized with parallel retrieval, throttled reranking, and semantic caching.
-        If api_key is provided, request-scoped LLM/embedding instances are used for that call.
+
+        Every answer is generated in full and PII-redacted before it is cached or returned,
+        including when the caller asks for a stream: the stream replays the already-redacted
+        text. If api_key is provided, request-scoped LLM/embedding instances are used.
         """
         import concurrent.futures
-        try:
-            from google.api_core.exceptions import ResourceExhausted
-        except ImportError:
-            ResourceExhausted = None  # type: ignore[assignment,misc]
 
-        def _quota_msg(user_key_used: bool) -> str:
-            if user_key_used:
-                return "Your API key's quota is also exhausted. Please try again later or use a different key."
-            return (
-                "We've hit our daily demo budget cap! "
-                "To continue exploring, paste your own Google Gemini API key in the sidebar."
-            )
+        def _respond(result: Dict[str, Any]):
+            if stream:
+                return _word_stream(result["answer"]), result.get("citations", [])
+            return result
 
         def _quota_response(user_key_used: bool):
-            msg = _quota_msg(user_key_used)
-            if stream:
-                def _gen():
-                    class Chunk:
-                        def __init__(self, c): self.content = c
-                    yield Chunk(msg)
-                return _gen(), []
-            return {"answer": msg, "citations": [], "metadata": {"quota_exceeded": True, "user_key_used": user_key_used}}
+            if user_key_used:
+                msg = "Your API key's quota is also exhausted. Please try again later or use a different key."
+            else:
+                msg = (
+                    "We've hit our daily demo budget cap! "
+                    "To continue exploring, paste your own Google Gemini API key in the sidebar."
+                )
+            return _respond({"answer": msg, "citations": [], "metadata": {"quota_exceeded": True, "user_key_used": user_key_used}})
 
         # 0. Security Check (before any LLM or embedding calls)
         if self.security.check_injection(query):
-            error_msg = "Potential prompt injection detected. Request denied."
-            if stream:
-                def error_gen():
-                    class Chunk:
-                        def __init__(self, c): self.content = c
-                    yield Chunk(error_msg)
-                return error_gen(), []
-            return {
-                "answer": error_msg,
+            return _respond({
+                "answer": "Potential prompt injection detected. Request denied.",
                 "citations": []
-            }
+            })
 
-        # Create request-scoped LLM/embeddings when the caller supplies their own API key.
+        # Request-scoped LLM/embeddings when the caller supplies their own API key.
         # When api_key is None, _llm stays None and methods fall back to self.llm internally.
         _llm = None
         _embeddings = self.embeddings
         if api_key:
-            _llm = ChatGoogleGenerativeAI(
-                model="gemini-flash-latest",
-                temperature=0,
-                google_api_key=api_key,
-                convert_system_message_to_human=True,
-            )
-            _embeddings = GoogleGenerativeAIEmbeddings(
-                model="models/gemini-embedding-001",
-                google_api_key=api_key,
-            )
+            _llm = _gemini_llm(api_key)
+            _embeddings = GoogleGenerativeAIEmbeddings(model=EMBEDDING_MODEL, google_api_key=api_key)
+
+        # The free fallback LLM only covers the demo's own key, never a visitor's key.
+        fallback_llm = None if api_key else getattr(self, "fallback_llm", None)
 
         # Pre-compute query embedding once to save API calls
         query_embedding = None
         try:
             query_embedding = _embeddings.embed_query(query)
         except Exception as e:
-            if ResourceExhausted and isinstance(e, ResourceExhausted):
+            if _is_quota_error(e):
                 return _quota_response(bool(api_key))
-            print(f"⚠️ Embedding generation failed: {e}")
+            print(f"⚠️ Embedding generation failed: {type(e).__name__}")
 
-        # 1. Semantic Cache Check
+        # 1. Semantic Cache Check (cached answers are redacted again as defence in depth)
         try:
             cached_response = self.cache.get(query, query_embedding=query_embedding)
             if cached_response:
-                if stream:
-                    def cache_gen():
-                        class Chunk:
-                            def __init__(self, c): self.content = c
-                        words = cached_response["answer"].split(" ")
-                        for i, word in enumerate(words):
-                            yield Chunk(word + (" " if i < len(words) - 1 else ""))
-                    return cache_gen(), cached_response["citations"]
-                return cached_response
+                cached_response = dict(cached_response)
+                cached_response["answer"] = self._redact(cached_response.get("answer", ""))
+                return _respond(cached_response)
         except Exception as e:
-            print(f"⚠️ Cache check failed: {e}")
+            print(f"⚠️ Cache check failed: {type(e).__name__}")
 
         # 2. Multi-Query Rewrite
         try:
             queries = self.rewrite_query(query, llm=_llm) if _llm else self.rewrite_query(query)
         except Exception as e:
-            if ResourceExhausted and isinstance(e, ResourceExhausted):
+            if _is_quota_error(e) and not fallback_llm:
                 return _quota_response(bool(api_key))
-            print(f"⚠️ Query rewrite failed: {e}. Falling back to original query.")
+            print(f"⚠️ Query rewrite failed: {type(e).__name__}. Falling back to original query.")
             queries = [query]
 
         # 3. Parallel Retrieval
@@ -284,7 +325,7 @@ class RAGChain:
                 try:
                     all_docs.extend(future.result())
                 except Exception as exc:
-                    print(f"Query retrieval generated an exception: {exc}")
+                    print(f"Query retrieval generated an exception: {type(exc).__name__}")
 
         # Deduplicate docs based on content
         unique_docs = []
@@ -298,37 +339,36 @@ class RAGChain:
         docs_to_rerank = unique_docs[:15]
         ranked_docs = self.rerank_docs(query, docs_to_rerank)
 
-        # 5. Generate Response with Citations (top 5 re-ranked docs)
+        # 5. Generate the full answer (top 5 re-ranked docs), falling back on quota errors
+        gen_kwargs = {"llm": _llm} if _llm else {}
         try:
-            if stream:
-                gen_kwargs = {"llm": _llm} if _llm else {}
-                stream_gen, citations = self.generate_response(query, ranked_docs[:5], stream=True, **gen_kwargs)
-
-                def caching_gen():
-                    full_answer = ""
-                    for chunk in stream_gen:
-                        full_answer += chunk.content
-                        yield chunk
-                    if full_answer.strip():
-                        self.cache.set(query, {"answer": full_answer, "citations": citations}, query_embedding=query_embedding)
-                    else:
-                        print(f"⚠️ Warning: Empty response generated for query '{query}'. Not caching.")
-
-                return caching_gen(), citations
-            else:
-                gen_kwargs = {"llm": _llm} if _llm else {}
-                response = self.generate_response(query, ranked_docs[:5], stream=False, **gen_kwargs)
-                if os.getenv("PII_REDACTION_ENABLED", "true").lower() == "true":
-                    response["answer"] = self.security.redact_pii(response["answer"])
-                if response.get("answer", "").strip():
-                    self.cache.set(query, response, query_embedding=query_embedding)
-                else:
-                    print(f"⚠️ Warning: Empty response generated for query '{query}'. Not caching.")
-                return response
+            response = self.generate_response(query, ranked_docs[:5], stream=False, **gen_kwargs)
         except Exception as e:
-            if ResourceExhausted and isinstance(e, ResourceExhausted):
+            if not _is_quota_error(e):
+                raise
+            if not fallback_llm:
                 return _quota_response(bool(api_key))
-            raise
+            try:
+                response = self.generate_response(query, ranked_docs[:5], stream=False, llm=fallback_llm)
+                response["metadata"] = {"fallback_model": True}
+            except Exception as fallback_exc:
+                print(f"⚠️ Fallback LLM failed: {type(fallback_exc).__name__}")
+                return _quota_response(False)
+
+        # 6. Redact PII before the answer is cached or leaves the backend
+        response["answer"] = self._redact(response.get("answer", ""))
+
+        # 7. Cache only non-empty, already-redacted answers
+        if response.get("answer", "").strip():
+            try:
+                self.cache.set(query, response, query_embedding=query_embedding)
+            except Exception as e:
+                print(f"⚠️ Cache write failed: {type(e).__name__}")
+        else:
+            print("⚠️ Warning: Empty response generated. Not caching.")
+
+        return _respond(response)
+
 
 if __name__ == "__main__":
     # Quick testing logic

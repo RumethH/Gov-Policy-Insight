@@ -30,6 +30,7 @@ def init_session_state() -> None:
         "has_greeted": False,
         "is_authenticated": False,
         "guest_api_key": "",
+        "api_token": None,
     }
 
     for key, value in defaults.items():

@@ -7,7 +7,7 @@ from components.composer import render_composer
 from components.header import render_header
 from components.loading import render_loading_state
 from components.sidebar import render_sidebar
-from services.chat_service import build_chat_service
+from services.chat_service import SessionExpired, build_chat_service
 from utils.state import init_session_state, start_new_chat
 
 
@@ -36,7 +36,20 @@ def _passcode_gate() -> bool:
             placeholder="Enter passcode to access",
         )
         if st.button("Continue", type="primary", use_container_width=True):
-            if entered == passcode:
+            if st.session_state.service_mode == "api":
+                # The backend checks the passcode and issues a session token.
+                try:
+                    token = build_chat_service("api").login(entered)
+                except RuntimeError as exc:
+                    st.error(str(exc))
+                    return False
+                if token:
+                    st.session_state.api_token = token
+                    st.session_state.is_authenticated = True
+                    st.rerun()
+                else:
+                    st.error("Incorrect passcode. Check the README for access details.")
+            elif entered == passcode:
                 st.session_state.is_authenticated = True
                 st.rerun()
             else:
@@ -47,7 +60,7 @@ def _passcode_gate() -> bool:
 def handle_user_prompt(prompt: str) -> None:
     """Process a user prompt through the configured chat service."""
     state = st.session_state
-    service = build_chat_service(state.service_mode)
+    service = build_chat_service(state.service_mode, state.get("api_token"))
     api_key = state.guest_api_key or None
 
     # 1. Add to state and render immediately
@@ -117,6 +130,13 @@ def handle_user_prompt(prompt: str) -> None:
                 final_text = response.get("answer", "")
                 final_citations = response.get("citations", [])
                 metadata = response.get("metadata", {})
+            except SessionExpired:
+                state.messages.pop()
+                state.is_loading = False
+                state.is_authenticated = False
+                state.api_token = None
+                st.warning("Your demo session has expired. Please enter the passcode again.")
+                st.rerun()
             except Exception as e:
                 final_text = f"Error: {e}"
                 final_citations = []
@@ -151,7 +171,7 @@ def maybe_add_greeting() -> None:
     if state.messages or state.has_greeted:
         return
 
-    service = build_chat_service(state.service_mode)
+    service = build_chat_service(state.service_mode, state.get("api_token"))
     greeting = service.greeting(state.conversation_id)
     state.messages.append({"role": "assistant", "content": greeting, "citations": []})
     state.has_greeted = True

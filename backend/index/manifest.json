@@ -1,0 +1,16 @@
+{
+  "embedding_model": "models/gemini-embedding-001",
+  "dimensions": 3072,
+  "chunk_count": 274,
+  "sources": [
+    "NSW-Cyber-Security-Policy-2023-2024.pdf",
+    "Risk Management Policy 2023.pdf",
+    "The Cabinet Office and Premier's Department Legislative Compliance Framework March 2023.pdf",
+    "guide-to-state-environmental-planning-policy-transport-and-infrastructure-2021.pdf",
+    "nsw-climate-change-policy-framework-160618.pdf"
+  ],
+  "sha256": {
+    "embeddings.npy": "094fcb926bedf26378cd0284913477d3a4b807b39477dd82987d5b6792ce9639",
+    "chunks.json": "be7c60855cbe51a92e8d11d39e886eba970d2d90160642a772fe8ac9a06bdaba"
+  }
+}

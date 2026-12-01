@@ -19,10 +19,18 @@ streamlit run frontend/app.py
 docker-compose up --build
 ```
 
-**Ingest PDFs into ChromaDB (must be done before first run):**
+**Install everything for local work (backend, Streamlit, ingestion, tests):**
+```bash
+pip install -r requirements-dev.txt
+```
+`requirements.txt` is the backend runtime only — it is what Vercel bundles (500 MB limit), so keep it slim.
+
+**Update the preloaded documents (only when PDFs in `data/` change):**
 ```bash
 python backend/core/ingestion.py
+python scripts/export_index.py
 ```
+Ingestion builds `chroma_db/` locally; the export writes the committed, read-only index in `backend/index/` that the backend actually serves from.
 
 **Run all tests:**
 ```bash
@@ -49,15 +57,19 @@ pytest tests/unit/test_security_pii_redaction.py -v
 
 Copy `.env.example` to `.env`. Required keys:
 - `GOOGLE_API_KEY` — Gemini LLM and embeddings
-- `CHROMA_DB_PATH` — defaults to `./chroma_db`
-- `CACHE_DB_PATH` — defaults to `./chroma_db/cache.sqlite` (must be inside the chroma_db volume for Docker)
-- `PII_REDACTION_ENABLED` — `true`/`false`, defaults to `true`
+- `DEMO_PASSCODE`, `SESSION_SECRET` — server-side passcode gate and session signing (both required in production)
+- `UPSTASH_REDIS_REST_URL` / `UPSTASH_REDIS_REST_TOKEN` — semantic cache + rate limits on Vercel
+- `GROQ_API_KEY` — optional free fallback LLM when the Gemini quota is exhausted
+- `REWRITE_COUNT` (default 2), `RATE_LIMIT_SESSION_PER_HOUR` / `RATE_LIMIT_IP_PER_DAY` / `RATE_LIMIT_GLOBAL_PER_DAY`, `CACHE_THRESHOLD`
+- `CHROMA_DB_PATH` — ingestion only, defaults to `./chroma_db`
+- `CACHE_DB_PATH` — SQLite cache for local/Docker runs when Upstash isn't configured
+- `PII_REDACTION_ENABLED` — `true`/`false`, defaults to `true`; ignored (forced on) in production
 - `LANGCHAIN_API_KEY` + `LANGCHAIN_TRACING_V2=true` — optional LangSmith observability
 - `CHATGPI_API_BASE_URL` — used by the frontend when `mode == "api"`, defaults to `http://localhost:8000`
 
 ## Architecture
 
-The app is a RAG system for querying NSW Government policy PDFs. There are two independent processes: a **FastAPI backend** and a **Streamlit frontend**.
+The app is a RAG system for querying NSW Government policy PDFs. There are two independent processes: a **FastAPI backend** (deployed to Vercel as `api/index.py`, see `VERCEL_DEPLOYMENT.md`) and a **Streamlit frontend**. All backend routes live under `/api`.
 
 ### RAG Pipeline (`backend/core/chains.py` — `RAGChain`)
 
@@ -66,14 +78,14 @@ Every query through `RAGChain.run()` follows this sequence:
 1. **Injection check** (`SecurityManager.check_injection`) — blacklist of prompt injection phrases; blocked queries return early.
 2. **Embedding** — pre-computes a single query embedding (reused across steps to save API calls).
 3. **Semantic cache lookup** (`SemanticCache.get`) — cosine similarity ≥ 0.95 against SQLite-stored embeddings; cache hit skips steps 4–6.
-4. **Multi-query rewrite** (`rewrite_query`) — generates 5 query variants via the LLM to broaden retrieval coverage.
-5. **Parallel retrieval** — `ThreadPoolExecutor` fetches k=5 docs per query variant from ChromaDB; original query reuses the pre-computed embedding.
+4. **Multi-query rewrite** (`rewrite_query`) — generates `REWRITE_COUNT` (default 2) query variants via the LLM.
+5. **Parallel retrieval** — `ThreadPoolExecutor` fetches k=5 docs per query variant from `NumpyVectorStore` (`backend/core/vectorstore.py`, exact dot-product search over the committed index); original query reuses the pre-computed embedding.
 6. **Re-ranking** (`rerank_docs`) — FlashRank cross-encoder re-ranks the top 15 unique docs; top 5 pass to generation.
-7. **LLM generation** (`generate_response`) — Gemini Flash with a grounded system prompt that enforces `[Source, Page X]` citations.
+7. **LLM generation** (`generate_response`) — Gemini Flash with a grounded system prompt that enforces `[Source, Page X]` citations. On a Gemini quota error it retries once with the Groq fallback (`backend/core/fallback.py`) if configured, else returns the BYO-key message.
 8. **PII redaction** (`SecurityManager.redact_pii`) — Presidio replaces names, emails, phones, locations, etc., in the final answer.
-9. **Cache write** — result stored in SQLite if non-empty.
+9. **Cache write** — the redacted result is cached if non-empty.
 
-Streaming is supported throughout: the frontend uses `st.write_stream()` and the chain wraps a `caching_gen()` generator that writes to cache after the stream completes.
+Streaming never bypasses redaction: with `stream=True` the full answer is generated and redacted first, then replayed word by word. Cache hits are redacted again before returning.
 
 ### Frontend (`frontend/`)
 
@@ -89,13 +101,15 @@ Streaming is supported throughout: the frontend uses `st.write_stream()` and the
 
 Run once (or when new PDFs are added to `data/`). Loads all PDFs via `PyPDFLoader`, splits into 1000-char chunks with 200-char overlap, and batches embeddings 50 at a time with 65-second delays (Google AI Free Tier rate limit: 100 RPM). Output persists to `chroma_db/`.
 
-### Security (`backend/core/security.py`)
+### Security (`backend/core/security.py`, `backend/core/auth.py`, `backend/main.py`)
 
-`SecurityManager` wraps Microsoft Presidio with `en_core_web_md` (mid-size spaCy model — best NER recall that fits the 1 GB production host). `check_injection()` is a fast blacklist check. `redact_pii()` replaces entities with typed labels (`[NAME]`, `[EMAIL]`, etc.).
+`SecurityManager` wraps Microsoft Presidio with `en_core_web_md` (mid-size spaCy model). `check_injection()` is a fast blacklist check. `redact_pii()` replaces entities with typed labels (`[NAME]`, `[EMAIL]`, etc.). In production a failure to load `en_core_web_md` is fatal rather than falling back to the default engine.
+
+The backend is publicly reachable, so `main.py` enforces: server-side passcode (`POST /api/auth`) → HMAC-signed 12 h session (HttpOnly cookie or Bearer token); per-session/per-IP/global question limits and passcode-attempt limits (Upstash, in-memory fallback); prompt ≤1000 chars, UUID conversation ids, 16 KB body cap; generic 500s that never echo exception text; `/api/docs` disabled in production.
 
 ### Semantic Cache (`backend/core/cache.py`)
 
-SQLite-backed. Stores query embeddings as binary blobs; on lookup, computes cosine similarity against all stored embeddings in Python/NumPy. The similarity threshold is 0.95 — intentionally high to avoid false cache hits on policy queries with subtle differences.
+`build_cache()` picks `RedisSemanticCache` (Upstash REST; stores a truncated 768-dim float16 embedding + the redacted answer, never the raw query; capped at 300 entries) when Upstash is configured, `NullCache` on Vercel without it, else the SQLite `SemanticCache` for local/Docker. Threshold 0.95 — intentionally high to avoid false cache hits on policy queries with subtle differences.
 
 ### Test Structure
 
@@ -110,6 +124,8 @@ The `fake_chain` fixture in `conftest.py` builds a `RAGChain` via `object.__new_
 
 ## Key Invariants
 
-- `CACHE_DB_PATH` must resolve to a path **inside the `chroma_db` Docker volume**; otherwise the SQLite file lands in the container's ephemeral filesystem and is lost on restart.
-- FlashRank models are cached in `flashrank_models/` at the project root; this directory is not in `.gitignore` so models persist across container rebuilds when the directory is mounted.
+- `backend/index/` must be re-exported whenever `chroma_db/` changes, and queries must use the same embedding model the index was built with (`gemini-embedding-001`); the manifest hash and model checks enforce this at startup.
+- The Vercel bundle is ~410 MB of a 500 MB limit. Don't add runtime dependencies to `requirements.txt` without checking size (`google-generativeai` alone pulls in 109 MB).
+- In Docker, `CACHE_DB_PATH` must resolve to a path **inside the `chroma_db` volume**; otherwise the SQLite file is lost on restart.
+- FlashRank's model is committed in `flashrank_models/ms-marco-TinyBERT-L-2-v2/`; the serverless runtime can't download it.
 - The frontend imports `backend.core.chains` directly in `LocalRAGChatService` — both services must run in the same Python environment for this mode to work.

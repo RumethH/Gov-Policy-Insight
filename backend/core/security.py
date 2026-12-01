@@ -3,6 +3,8 @@ from presidio_analyzer.nlp_engine import NlpEngineProvider
 from presidio_anonymizer import AnonymizerEngine
 from presidio_anonymizer.entities import OperatorConfig
 
+from backend.core.settings import is_production
+
 class SecurityManager:
     def __init__(self):
         """
@@ -23,6 +25,11 @@ class SecurityManager:
             self.anonymizer = AnonymizerEngine()
             print("✅ Security Manager initialized (PII & Redaction using en_core_web_md)")
         except Exception as e:
+            if is_production():
+                # The default engine needs en_core_web_lg, which isn't deployed and wouldn't
+                # fit; fail loudly instead of serving answers with degraded redaction.
+                print(f"❌ en_core_web_md engine failed in production: {e}")
+                raise
             try:
                 # Fallback to default model in case of any issues.
                 # WARNING: the default engine loads en_core_web_lg (~600 MB RAM),
