@@ -122,6 +122,23 @@ class RateLimiter:
                 print(f"⚠️ Rate limiter falling back to memory: {type(e).__name__}")
         return self._hit_local(bucket, limit, window_seconds)
 
+    def peek(self, key: str, limit: int) -> Tuple[bool, int]:
+        """Check a limit without counting a hit. Return (allowed, retry_after_seconds)."""
+        bucket = f"chatgpi:rl:{key}"
+        if self.redis:
+            try:
+                count, ttl = self.redis.pipeline([["GET", bucket], ["TTL", bucket]])
+                ttl = int(ttl) if ttl and int(ttl) > 0 else 0
+                return int(count or 0) < limit, max(1, ttl)
+            except Exception as e:
+                print(f"⚠️ Rate limiter falling back to memory: {type(e).__name__}")
+        now = time.time()
+        with self._lock:
+            count, reset_at = self._local.get(bucket, (0, now))
+        if now >= reset_at:
+            return True, 1
+        return count < limit, max(1, int(reset_at - now))
+
     def _hit_local(self, bucket: str, limit: int, window_seconds: int) -> Tuple[bool, int]:
         now = time.time()
         with self._lock:

@@ -81,7 +81,7 @@ Every query through `RAGChain.run()` follows this sequence:
 4. **Multi-query rewrite** (`rewrite_query`) — generates `REWRITE_COUNT` (default 2) query variants via the LLM.
 5. **Parallel retrieval** — `ThreadPoolExecutor` fetches k=5 docs per query variant from `NumpyVectorStore` (`backend/core/vectorstore.py`, exact dot-product search over the committed index); original query reuses the pre-computed embedding.
 6. **Re-ranking** (`rerank_docs`) — FlashRank cross-encoder re-ranks the top 15 unique docs; top 5 pass to generation.
-7. **LLM generation** (`generate_response`) — Gemini Flash with a grounded system prompt that enforces `[Source, Page X]` citations. On a Gemini quota error it retries once with the Groq fallback (`backend/core/fallback.py`) if configured, else returns the BYO-key message.
+7. **LLM generation** (`generate_response`) — Gemini Flash-Lite (`GEMINI_MODEL`; the full Flash free tier is ~5 requests/minute) with a grounded system prompt that enforces `[Source, Page X]` citations. Every Gemini call has a hard deadline (`EMBED_`/`REWRITE_`/`GENERATE_DEADLINE_SECONDS`) because the client sleeps through 429 retry delays. On a quota, timeout or 503 error it retries once with the Groq fallback (`backend/core/fallback.py`) if configured, else returns the BYO-key message.
 8. **PII redaction** (`SecurityManager.redact_pii`) — Presidio replaces names, emails, phones, locations, etc., in the final answer.
 9. **Cache write** — the redacted result is cached if non-empty.
 

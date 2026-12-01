@@ -137,8 +137,11 @@ def health():
 
 @router.post("/auth")
 def login(body: AuthRequest, request: Request, response: Response):
+    # Only wrong passcodes count towards the limit, so visitors sharing an IP (an office
+    # or campus network) can't lock each other out just by logging in.
     limit, window = auth.AUTH_ATTEMPTS
-    allowed, retry_after = _limiter.hit(f"auth:{client_ip(request)}", limit, window)
+    key = f"auth_fail:{client_ip(request)}"
+    allowed, retry_after = _limiter.peek(key, limit)
     if not allowed:
         raise HTTPException(
             status_code=429,
@@ -146,6 +149,7 @@ def login(body: AuthRequest, request: Request, response: Response):
             headers={"Retry-After": str(retry_after)},
         )
     if not auth.check_passcode(body.passcode):
+        _limiter.hit(key, limit, window)
         raise HTTPException(status_code=401, detail="Incorrect passcode.")
 
     token, _ = auth.issue_session()

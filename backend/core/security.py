@@ -5,6 +5,16 @@ from presidio_anonymizer.entities import OperatorConfig
 
 from backend.core.settings import is_production
 
+# Jurisdictions and agencies that policy answers name constantly. They're public, not
+# personal data, and redacting them ("the wellbeing of [LOCATION]") ruins the answers.
+# Other locations (street addresses, suburbs next to a person's name) are still redacted.
+PUBLIC_PLACE_NAMES = [
+    "NSW", "N.S.W.", "New South Wales", "Australia", "Australian", "Commonwealth",
+    "Sydney", "Greater Sydney", "Canberra", "ACT", "Victoria", "Queensland",
+    "South Australia", "Western Australia", "Tasmania", "Northern Territory",
+    "Cyber Security NSW", "NSW Government", "Australian Government", "TAFE", "TAFEs", "TAFE NSW",
+]
+
 class SecurityManager:
     def __init__(self):
         """
@@ -49,7 +59,9 @@ class SecurityManager:
         # Define entities to detect
         entities = ["PERSON", "EMAIL_ADDRESS", "PHONE_NUMBER", "LOCATION", "CRYPTO", "CREDIT_CARD", "IBAN_CODE", "IP_ADDRESS"]
         
-        results = self.analyzer.analyze(text=text, entities=entities, language='en')
+        results = self.analyzer.analyze(
+            text=text, entities=entities, language='en', allow_list=PUBLIC_PLACE_NAMES
+        )
         
         # Define how each entity should be replaced
         operators = {

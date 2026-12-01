@@ -141,3 +141,58 @@ def test_wrapped_quota_error_is_detected() -> None:
         assert _is_quota_error(outer)
 
     assert not _is_quota_error(ValueError("other"))
+
+
+@pytest.mark.unit
+def test_rest_429_is_detected_as_quota() -> None:
+    from google.api_core.exceptions import TooManyRequests
+
+    assert _is_quota_error(TooManyRequests("429 free tier per-minute limit"))
+
+
+@pytest.mark.unit
+def test_slow_generation_is_cut_off_and_returns_quota_message(monkeypatch) -> None:
+    """A rate-limited client sleeps before raising; the deadline must stop the request waiting."""
+    import time
+
+    monkeypatch.setenv("GENERATE_DEADLINE_SECONDS", "0.2")
+
+    def slow_generate(query, docs, **kwargs):
+        time.sleep(2)
+        return {"answer": "too late", "citations": []}
+
+    started = time.perf_counter()
+    result = _chain(RecordingCache(), generate=slow_generate).run("Who do I contact?")
+
+    assert time.perf_counter() - started < 1.5
+    assert result["metadata"]["quota_exceeded"] is True
+
+
+@pytest.mark.unit
+def test_slow_rewrite_falls_back_to_original_query(monkeypatch) -> None:
+    import time
+
+    monkeypatch.setenv("REWRITE_DEADLINE_SECONDS", "0.2")
+    monkeypatch.setenv("PII_REDACTION_ENABLED", "true")
+    chain = _chain(RecordingCache())
+
+    def slow_rewrite(q):
+        time.sleep(2)
+        return [q, "variant"]
+
+    chain.rewrite_query = slow_rewrite
+    result = chain.run("Who do I contact?")
+
+    assert result["answer"] == REDACTED
+
+
+@pytest.mark.unit
+def test_gemini_timeout_returns_message_not_500() -> None:
+    from google.api_core.exceptions import DeadlineExceeded
+
+    def generate(query, docs, **kwargs):
+        raise DeadlineExceeded("504 Deadline Exceeded")
+
+    result = _chain(RecordingCache(), generate=generate).run("Who do I contact?")
+
+    assert result["metadata"]["quota_exceeded"] is True

@@ -93,7 +93,7 @@ class RedisSemanticCache:
     It needs a precomputed query embedding; without one it is a miss.
     """
 
-    KEY = "chatgpi:semantic_cache:v1"
+    KEY = "chatgpi:semantic_cache:v2"  # bump when redaction rules change
 
     def __init__(
         self,
