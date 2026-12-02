@@ -11,3 +11,5 @@ scripts
 .env
 .env.*
 requirements.txt.orig
+web/node_modules
+web/dist

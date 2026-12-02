@@ -220,3 +220,12 @@ def test_successful_logins_do_not_use_up_the_attempt_limit(api) -> None:
     limit, _ = auth.AUTH_ATTEMPTS
     for _ in range(limit + 3):
         assert api.post("/api/auth", json={"passcode": "test-passcode"}).status_code == 200
+
+
+@pytest.mark.security
+def test_session_endpoint_reflects_cookie_state(api) -> None:
+    assert api.get("/api/session").status_code == 401
+    _login(api)
+    assert api.get("/api/session").json()["authenticated"] is True
+    api.post("/api/logout")
+    assert api.get("/api/session").status_code == 401

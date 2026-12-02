@@ -166,6 +166,12 @@ def login(body: AuthRequest, request: Request, response: Response):
     return {"token": token, "expires_in": auth.SESSION_TTL_SECONDS}
 
 
+@router.get("/session")
+def session_status(_session: str = Depends(require_session)):
+    """Lets the browser app check, on page load, whether its HttpOnly cookie is still valid."""
+    return {"authenticated": True, "expires_in_max": auth.SESSION_TTL_SECONDS}
+
+
 @router.post("/logout")
 def logout(response: Response):
     response.delete_cookie(auth.SESSION_COOKIE, path="/api")

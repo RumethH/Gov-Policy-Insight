@@ -12,6 +12,18 @@
       "runtimeExecutable": "/usr/bin/env",
       "runtimeArgs": ["CHATGPI_API_BASE_URL=http://localhost:8000", ".venv/bin/streamlit", "run", "frontend/app.py", "--server.port", "8501", "--server.headless", "true"],
       "port": 8501
+    },
+    {
+      "name": "web",
+      "runtimeExecutable": "/usr/bin/env",
+      "runtimeArgs": ["npm", "--prefix", "web", "run", "dev", "--", "--port", "5173", "--strictPort"],
+      "port": 5173
+    },
+    {
+      "name": "web-live-api",
+      "runtimeExecutable": "/usr/bin/env",
+      "runtimeArgs": ["VITE_API_PROXY=https://gov-policy-insight.vercel.app", "npm", "--prefix", "web", "run", "dev", "--", "--port", "5174", "--strictPort"],
+      "port": 5174
     }
   ]
 }
