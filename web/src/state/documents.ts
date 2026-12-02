@@ -21,15 +21,29 @@ export const SUGGESTED_QUESTIONS = [
   "How must agencies monitor compliance with legislation?",
 ];
 
-const CITATION_PATTERN = /\[([^\[\]]+?\.pdf),\s*Page\s*([\w-]+)\]/gi;
+// A page token is a number (optionally a range like 3-4) or a lowercase roman numeral.
+const PAGE = String.raw`(?:\d+(?:[-\u2013]\d+)?|[ivxlc]+)`;
+const PAGE_LIST = String.raw`${PAGE}(?:\s*(?:,|and|&)\s*${PAGE})*`;
+const PAGE_LABEL = String.raw`(?:pages?|pp?\.?)`;
+// "[file.pdf, Page 28]", "[file.pdf, Page 14, Page 8]", "[file.pdf, Pages 3-4]", "[file.pdf, p. 5]"
+const CITATION_PATTERN = new RegExp(
+  String.raw`\[([^\[\]]+?\.pdf)((?:\s*,\s*${PAGE_LABEL}\s*${PAGE_LIST})+)\]`,
+  "gi",
+);
+const PAGE_PATTERN = new RegExp(String.raw`${PAGE_LABEL}\s*(${PAGE_LIST})`, "gi");
 
 /**
  * Rewrites inline citations like "[NSW-Cyber-Security-Policy-2023-2024.pdf, Page 28]" into
  * Markdown links with a "#cite" fragment, which the renderer turns into compact chips.
  */
 export function linkCitations(markdown: string): string {
-  return markdown.replace(CITATION_PATTERN, (_match, source: string, page: string) => {
-    const label = `${documentTitle(source.trim())}, p. ${page}`.replace(/[\[\]]/g, "");
+  return markdown.replace(CITATION_PATTERN, (_match, source: string, pagesPart: string) => {
+    const pages = [...pagesPart.matchAll(PAGE_PATTERN)]
+      .flatMap((m) => m[1].split(/\s*(?:,|and|&)\s*/))
+      .map((p) => p.trim())
+      .filter((p, i, all) => p && all.indexOf(p) === i);
+    const prefix = pages.length > 1 || pages.some((p) => /[-\u2013]/.test(p)) ? "pp." : "p.";
+    const label = `${documentTitle(source.trim())}, ${prefix} ${pages.join(", ")}`.replace(/[\[\]]/g, "");
     return `[${label}](#cite)`;
   });
 }
