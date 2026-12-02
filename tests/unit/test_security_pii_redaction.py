@@ -36,12 +36,13 @@ def test_public_place_names_survive_but_personal_details_are_redacted() -> None:
     manager = SecurityManager()
     text = (
         "The framework supports the wellbeing of NSW, New South Wales and Australia. "
+        "Operational technology (OT) and IoT devices are in scope. "
         "Contact Jane Smith in Parramatta or jane.smith@example.com."
     )
 
     redacted = manager.redact_pii(text)
 
-    for public in ("NSW", "New South Wales", "Australia"):
+    for public in ("NSW", "New South Wales", "Australia", "(OT)", "IoT"):
         assert public in redacted
     for private in ("Jane Smith", "Parramatta", "jane.smith@example.com"):
         assert private not in redacted

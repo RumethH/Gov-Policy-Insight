@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState, type FormEvent, type KeyboardEvent } from "react";
+import { ArrowUpIcon, StopIcon } from "./Icons";
 
 export const MAX_PROMPT_CHARS = 1000;
 
@@ -13,10 +14,16 @@ export function Composer({ busy, onSend, onStop }: Props) {
   const ref = useRef<HTMLTextAreaElement>(null);
 
   useEffect(() => {
-    const el = ref.current;
-    if (!el) return;
-    el.style.height = "auto";
-    el.style.height = `${Math.min(el.scrollHeight, 200)}px`;
+    const fit = () => {
+      const el = ref.current;
+      if (!el) return;
+      el.style.height = "auto";
+      el.style.height = `${Math.min(el.scrollHeight, 200)}px`;
+    };
+    fit();
+    // The height depends on the width too (rotation, resizing, the sidebar opening).
+    window.addEventListener("resize", fit);
+    return () => window.removeEventListener("resize", fit);
   }, [text]);
 
   function submit(event?: FormEvent) {
@@ -35,7 +42,7 @@ export function Composer({ busy, onSend, onStop }: Props) {
 
   const remaining = MAX_PROMPT_CHARS - text.length;
   return (
-    <form className="composer" onSubmit={submit}>
+    <form className="composer glass" onSubmit={submit}>
       <label htmlFor="prompt" className="visually-hidden">
         Ask about NSW Government policies
       </label>
@@ -56,11 +63,11 @@ export function Composer({ busy, onSend, onStop }: Props) {
       )}
       {busy ? (
         <button type="button" className="send stop" onClick={onStop} aria-label="Stop answering">
-          ■
+          <StopIcon />
         </button>
       ) : (
         <button type="submit" className="send" disabled={!text.trim()} aria-label="Send question">
-          ↑
+          <ArrowUpIcon />
         </button>
       )}
     </form>

@@ -15,6 +15,14 @@ PUBLIC_PLACE_NAMES = [
     "Cyber Security NSW", "NSW Government", "Australian Government", "TAFE", "TAFEs", "TAFE NSW",
 ]
 
+# Technical and role acronyms in the policies that the NER model mistakes for names
+# (e.g. "Operational technology (OT)" became "Operational technology ([NAME])").
+POLICY_ACRONYMS = [
+    "OT", "IoT", "ICT", "IT", "AI", "CISO", "CIO", "CFO", "CEO", "CDO", "ARC", "SEPP", "DCS", "TCO", "PD",
+]
+
+ALLOW_LIST = PUBLIC_PLACE_NAMES + POLICY_ACRONYMS
+
 class SecurityManager:
     def __init__(self):
         """
@@ -60,7 +68,7 @@ class SecurityManager:
         entities = ["PERSON", "EMAIL_ADDRESS", "PHONE_NUMBER", "LOCATION", "CRYPTO", "CREDIT_CARD", "IBAN_CODE", "IP_ADDRESS"]
         
         results = self.analyzer.analyze(
-            text=text, entities=entities, language='en', allow_list=PUBLIC_PLACE_NAMES
+            text=text, entities=entities, language='en', allow_list=ALLOW_LIST
         )
         
         # Define how each entity should be replaced

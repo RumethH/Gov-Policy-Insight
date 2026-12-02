@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { linkCitations } from "./documents";
+import { titleFrom } from "./useChat";
 
 const SEPP = "guide-to-state-environmental-planning-policy-transport-and-infrastructure-2021.pdf";
 
@@ -16,5 +17,18 @@ describe("linkCitations", () => {
 
   it("leaves other bracketed text alone", () => {
     expect(linkCitations("See [the guide] and [notes.txt, Page 2].")).toBe("See [the guide] and [notes.txt, Page 2].");
+  });
+});
+
+
+describe("titleFrom", () => {
+  it("keeps short questions whole", () => {
+    expect(titleFrom("What is the cyber policy?")).toBe("What is the cyber policy?");
+  });
+
+  it("cuts long questions at a word boundary with an ellipsis", () => {
+    const title = titleFrom("Who is responsible for risk management under the Risk Management Policy?");
+    expect(title).toBe("Who is responsible for risk management under the Risk…");
+    expect(title.length).toBeLessThanOrEqual(61);
   });
 });

@@ -27,6 +27,16 @@ const STORAGE_KEY = "chatgpi.conversations.v1";
 const MAX_CONVERSATIONS = 8;
 
 const newId = () => crypto.randomUUID();
+
+/** A short conversation title cut at a word boundary, never mid-word. */
+export function titleFrom(text: string, max = 60): string {
+  const clean = text.replace(/\s+/g, " ").trim();
+  if (clean.length <= max) return clean;
+  const cut = clean.slice(0, max + 1);
+  const lastSpace = cut.lastIndexOf(" ");
+  const base = (lastSpace > max * 0.5 ? cut.slice(0, lastSpace) : clean.slice(0, max)).replace(/[\s,.;:!?-]+$/, "");
+  return `${base}…`;
+}
 const blankConversation = (): Conversation => ({ id: newId(), title: "New conversation", messages: [], updatedAt: Date.now() });
 
 type Action =
@@ -119,7 +129,7 @@ export function useChat(client: ChatClient, options: { apiKey: string; onAuthReq
       const text = prompt.trim();
       if (!text || busy) return;
       const assistantId = newId();
-      dispatch({ type: "add", message: { id: newId(), role: "user", content: text, status: "done" }, title: text.slice(0, 60) });
+      dispatch({ type: "add", message: { id: newId(), role: "user", content: text, status: "done" }, title: titleFrom(text) });
       dispatch({ type: "add", message: { id: assistantId, role: "assistant", content: "", status: "pending" } });
 
       const controller = new AbortController();
