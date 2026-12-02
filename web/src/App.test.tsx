@@ -131,6 +131,7 @@ describe("chat", () => {
     const user = userEvent.setup();
     render(<App client={client} />);
 
+    await user.click(await screen.findByRole("button", { name: /open sidebar/i }));
     await user.click(await screen.findByText("Settings"));
     await user.type(screen.getByLabelText(/your gemini api key/i), "AIza-own-key");
     await user.click(screen.getByRole("button", { name: /save key/i }));
@@ -148,9 +149,46 @@ describe("chat", () => {
     const user = userEvent.setup();
     render(<App client={client} />);
 
+    await user.click(await screen.findByRole("button", { name: /open sidebar/i }));
     await user.click(await screen.findByRole("button", { name: /sign out/i }));
     expect(await screen.findByLabelText(/demo passcode/i)).toBeInTheDocument();
     expect(client.logout).toHaveBeenCalled();
     expect(sessionStorage.getItem("chatgpi.geminiKey")).toBeNull();
+  });
+});
+
+describe("layout", () => {
+  it("starts with the sidebar collapsed and opens and closes it from the header", async () => {
+    const user = userEvent.setup();
+    render(<App client={fakeClient().client} />);
+
+    const sidebar = await screen.findByLabelText("Conversations and settings");
+    expect(sidebar).toHaveAttribute("inert");
+    expect(sidebar).not.toHaveClass("open");
+
+    await user.click(screen.getByRole("button", { name: /open sidebar/i }));
+    expect(sidebar).toHaveClass("open");
+    expect(sidebar).not.toHaveAttribute("inert");
+
+    await user.keyboard("{Escape}");
+    expect(sidebar).not.toHaveClass("open");
+    expect(sidebar).toHaveAttribute("inert");
+  });
+});
+
+describe("passcode visibility", () => {
+  it("toggles between hidden and visible", async () => {
+    const user = userEvent.setup();
+    render(<App client={fakeClient({ signedIn: false }).client} />);
+
+    const input = await screen.findByLabelText(/demo passcode/i);
+    expect(input).toHaveAttribute("type", "password");
+
+    await user.click(screen.getByRole("button", { name: /show passcode/i }));
+    expect(input).toHaveAttribute("type", "text");
+    expect(screen.getByRole("button", { name: /hide passcode/i })).toHaveAttribute("aria-pressed", "true");
+
+    await user.click(screen.getByRole("button", { name: /hide passcode/i }));
+    expect(input).toHaveAttribute("type", "password");
   });
 });

@@ -1,6 +1,6 @@
 import { useState, type FormEvent } from "react";
 import { InvalidPasscodeError, RateLimitedError, type ChatClient } from "../api/types";
-import { Logo } from "./Logo";
+import { EyeIcon, EyeOffIcon } from "./Icons";
 
 interface Props {
   client: ChatClient;
@@ -10,6 +10,7 @@ interface Props {
 
 export function PasscodeScreen({ client, onAuthenticated, notice }: Props) {
   const [passcode, setPasscode] = useState("");
+  const [visible, setVisible] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [submitting, setSubmitting] = useState(false);
 
@@ -32,24 +33,44 @@ export function PasscodeScreen({ client, onAuthenticated, notice }: Props) {
 
   return (
     <main className="gate">
-      <form className="gate-card" onSubmit={submit} aria-labelledby="gate-title">
-        <Logo size={44} />
-        <h1 id="gate-title">chatGPI</h1>
+      <form className="gate-card glass" onSubmit={submit} aria-labelledby="gate-title">
+        <h1 id="gate-title" className="wordmark large">
+          chatGPI
+        </h1>
         <p className="gate-subtitle">Ask questions about NSW Government policies and get answers with page-level citations.</p>
-        {notice && <p className="notice" role="status">{notice}</p>}
+        {notice && (
+          <p className="notice" role="status">
+            {notice}
+          </p>
+        )}
         <label htmlFor="passcode">Demo passcode</label>
-        <input
-          id="passcode"
-          name="passcode"
-          type="password"
-          autoComplete="off"
-          autoFocus
-          value={passcode}
-          onChange={(e) => setPasscode(e.target.value)}
-          aria-invalid={Boolean(error)}
-          aria-describedby={error ? "passcode-error" : undefined}
-          maxLength={200}
-        />
+        <div className="password-field">
+          <input
+            id="passcode"
+            name="passcode"
+            type={visible ? "text" : "password"}
+            autoComplete="off"
+            autoCapitalize="none"
+            spellCheck={false}
+            autoFocus
+            value={passcode}
+            onChange={(e) => setPasscode(e.target.value)}
+            aria-invalid={Boolean(error)}
+            aria-describedby={error ? "passcode-error" : undefined}
+            maxLength={200}
+            placeholder="Enter passcode"
+          />
+          <button
+            type="button"
+            className="icon-button reveal"
+            onClick={() => setVisible((v) => !v)}
+            aria-label={visible ? "Hide passcode" : "Show passcode"}
+            aria-pressed={visible}
+            aria-controls="passcode"
+          >
+            {visible ? <EyeOffIcon /> : <EyeIcon />}
+          </button>
+        </div>
         {error && (
           <p id="passcode-error" className="error" role="alert">
             {error}

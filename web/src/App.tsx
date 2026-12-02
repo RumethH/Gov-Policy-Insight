@@ -60,14 +60,24 @@ export function App({ client }: { client: ChatClient }) {
   );
 }
 
+const isNarrow = () => typeof window.matchMedia === "function" && window.matchMedia("(max-width: 860px)").matches;
+
 function Workspace({ client, onSignedOut }: { client: ChatClient; onSignedOut: (notice?: string) => void }) {
   const [apiKey, setApiKey] = useState(() => sessionStorage.getItem(KEY_STORAGE) ?? "");
-  const [menuOpen, setMenuOpen] = useState(false);
+  // The sidebar starts collapsed; the visitor opens it from the header.
+  const [sidebarOpen, setSidebarOpen] = useState(false);
   const [greeting, setGreeting] = useState(FALLBACK_GREETING);
 
   useEffect(() => {
     client.greeting().then((g) => g && setGreeting(g)).catch(() => undefined);
   }, [client]);
+
+  useEffect(() => {
+    if (!sidebarOpen) return;
+    const onKey = (e: KeyboardEvent) => e.key === "Escape" && setSidebarOpen(false);
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [sidebarOpen]);
 
   const onAuthRequired = useCallback(() => onSignedOut("Your session has expired. Please enter the passcode again."), [onSignedOut]);
   const chatOptions = useMemo(() => ({ apiKey, onAuthRequired }), [apiKey, onAuthRequired]);
@@ -79,39 +89,39 @@ function Workspace({ client, onSignedOut }: { client: ChatClient; onSignedOut: (
     else sessionStorage.removeItem(KEY_STORAGE);
   };
 
-  const closeMenuThen = (fn: () => void) => () => {
+  // On phones the sidebar covers the chat, so close it after a choice; on wide screens leave it open.
+  const thenCloseOnNarrow = (fn: () => void) => () => {
     fn();
-    setMenuOpen(false);
+    if (isNarrow()) setSidebarOpen(false);
   };
 
   return (
-    <div className="layout">
+    <div className={`layout ${sidebarOpen ? "sidebar-open" : ""}`}>
       <Sidebar
-        open={menuOpen}
+        open={sidebarOpen}
         conversations={chat.conversations}
         currentId={chat.current.id}
         apiKey={apiKey}
         onApiKeyChange={updateKey}
-        onNew={closeMenuThen(chat.newConversation)}
-        onSwitch={(id) => {
-          chat.switchConversation(id);
-          setMenuOpen(false);
-        }}
-        onClear={closeMenuThen(chat.clearConversation)}
+        onNew={thenCloseOnNarrow(chat.newConversation)}
+        onSwitch={(id) => thenCloseOnNarrow(() => chat.switchConversation(id))()}
+        onClear={thenCloseOnNarrow(chat.clearConversation)}
         onSignOut={async () => {
           await client.logout();
           updateKey("");
           onSignedOut();
         }}
-        onClose={() => setMenuOpen(false)}
+        onClose={() => setSidebarOpen(false)}
       />
       <ChatView
         conversation={chat.current}
         greeting={greeting}
         busy={chat.busy}
+        sidebarOpen={sidebarOpen}
         onSend={chat.send}
         onStop={chat.stop}
-        onOpenMenu={() => setMenuOpen(true)}
+        onToggleSidebar={() => setSidebarOpen((o) => !o)}
+        onNewChat={chat.newConversation}
       />
     </div>
   );
