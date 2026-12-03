@@ -1,65 +1,56 @@
-# API Key Management Strategy for Public Demos
+# Protecting a Public LLM Demo's Budget
 
-This document outlines the architectural and security strategy for managing LLM API keys in a public-facing deployment of the **Gov-Policy-Insight** application, specifically optimized for job application portfolios.
+A public demo has two goals that pull against each other:
+- **Low friction:** a reviewer should be able to try it in seconds, without creating or pasting an API key.
+- **Bounded cost:** the URL can be shared, indexed or scraped, and every question spends model quota.
 
----
-
-## The Challenge
-
-When deploying a portfolio project on AWS EC2 (or any public hosting), we face a conflict between two goals:
-1. **Low-Friction User Experience (UX):** Recruiters and hiring managers want a "one-click" demo. Asking them to create, copy, and paste their own Gemini/OpenAI API keys introduces high friction and often leads to them abandoning the demo.
-2. **Financial and Operational Security:** Using personal API keys on the backend runs the risk of abuse, scraping, or unexpected billing if the URL is indexed by search engines or shared publicly.
+Gov-Policy-Insight resolves this with layered controls. The demo runs on the project's own key by default; if that allowance runs out, it degrades gracefully instead of failing.
 
 ---
 
-## Strategy Options Analysis
+## Layer 1: a key that can't run up a bill
+The production `GOOGLE_API_KEY` belongs to a Google AI Studio project with **no billing account attached**. It's on the free tier: when the allowance runs out, requests are refused instead of being charged. The worst case is a "try again later" message, never an invoice.
 
-### Option 1: Client-Side Keys Only (High Friction)
-Users must input their own API key in the UI.
-* **Pros:** Zero financial risk to you.
-* **Cons:** High user drop-off. Recruiters may not have a key handy or may feel uncomfortable inputting sensitive credentials into a third-party portfolio site.
+## Layer 2: a server-side passcode gate
+- `POST /api/auth` checks the passcode on the server, using a constant-time comparison.
+- A correct passcode returns an HMAC-signed, 12-hour session cookie (`HttpOnly`, `Secure`, `SameSite=Strict`, scoped to `/api`). Every chat route requires it.
+- The passcode is published in the README for human reviewers. It's never in the browser code, and automated scrapers can't use the API without it.
+- Only **wrong** passcodes count towards the limit of 5 attempts per 15 minutes per IP, so colleagues on one office network can't lock each other out.
 
-### Option 2: Backend Keys with No Guardrails (High Risk)
-The backend uses your hosted API keys with unrestricted access.
-* **Pros:** Perfect "one-click" UX.
-* **Cons:** Vulnerable to automated crawlers and billing spikes.
+## Layer 3: rate limits sized to the free tier
 
-### Option 3: Backend Keys + Cost Guardrails (Standard Production)
-The backend uses your keys, but you put strict technical limits in place.
-* **Pros:** Excellent UX, controlled risk.
-* **Cons:** Requires setup of rate-limiting, daily quotas, or budget alerts.
+| Scope | Default | Variable |
+|---|---|---|
+| Per session | 20 questions / hour | `RATE_LIMIT_SESSION_PER_HOUR` |
+| Per IP address | 60 questions / day | `RATE_LIMIT_IP_PER_DAY` |
+| Whole demo | 300 questions / day | `RATE_LIMIT_GLOBAL_PER_DAY` |
 
-### Option 4: Dual-Mode / Hybrid (Hiring Portfolio Gold Standard)
-The app uses your backend key by default to allow instant testing. It also provides an optional API key input in the UI sidebar. If your backend key runs out of daily budget or gets rate-limited, the UI shows a friendly fallback message prompting the user to supply their own key if they wish to keep exploring.
-* **Pros:** Unbeatable UX, resilient to budget outages, demonstrates top-tier production-grade engineering foresight.
-* **Cons:** Requires moderate frontend/backend integration.
+Counters live in Upstash Redis, so they hold across serverless instances. If Redis is unreachable, the limits fall back to per-instance memory instead of switching off.
 
----
+## Layer 4: spend fewer calls per question
+- **Semantic cache:** a near-identical question (cosine ≥ 0.95) is answered from Redis with no model calls.
+- **Two query rewrites instead of five,** and a fixed greeting instead of a model-generated one.
+- **Flash-Lite** as the default model, because it has a far larger free allowance than the full Flash model.
 
-## Recommended Implementation Path (Hybrid Model)
+A typical uncached question costs one embedding plus two generation calls.
 
-To showcase high production-grade engineering, we can structure the deployment using three layers of defense:
-
-### Layer 1: Front-Door Access Control (Guest Passcode)
-Add a simple, single-field password/passcode prompt on the frontend (e.g., passcode: `nsw-policy-demo`). 
-* **How it works:** Put this passcode in your GitHub README and on your resume/portfolio site alongside the deployment link. 
-* **Value:** This completely blocks automated web crawlers and random scrapers from invoking your LLM while keeping friction for human reviewers extremely low (2 seconds to type).
-
-### Layer 2: API Quotas & Alerts (Provider Side)
-Before deploying, set up strict guardrails in your LLM developer console:
-* **Google AI Studio (Gemini) / OpenAI Console:** Set hard monthly spend limits (e.g., $5.00 limit) and set up email alerts at 50%, 75%, and 90% usage.
-* **Infrastructure Limits:** Because you are deploying to a fixed-size EC2 instance (`t2.micro` or `t3.micro`), your compute will not auto-scale in response to traffic. This acts as a natural hardware bottleneck, preventing massive parallel requests from draining your API budget instantly if scraped by bots.
-
-### Layer 3: UI Optional Override & Graceful Fallback
-1. **Optional Sidebar Input:** Add an input field in the Streamlit sidebar: `Google AI API Key (Optional)`.
-2. **Pass to Headers:** If provided, store this key in Streamlit's `session_state` and pass it as a custom request header (e.g., `X-Gemini-API-Key`) to your FastAPI backend.
-3. **Backend Middleware:** The FastAPI backend checks for the presence of this header:
-   * If present: use the user's provided key.
-   * If absent: default to the server's environment variable `GOOGLE_API_KEY`.
-4. **Friendly Exception Handler:** If any LLM call returns a `QuotaExceeded` or billing error (status 429/402), intercept it and display a polished message in the UI:
-   > *"We've hit our daily demo budget cap! To continue exploring the live system, you can optionally paste your own Google Gemini API key in the sidebar."*
+## Layer 5: graceful fallback
+When Gemini returns a rate-limit, timeout or 503 error, each call is cut off by a hard deadline instead of waiting through the client's retry sleep. Then, in order:
+1. If `GROQ_API_KEY` is set, the answer is generated by Groq's free tier instead (still grounded, still redacted).
+2. Otherwise the visitor sees: *"The demo has reached its free AI usage limit for the moment. Please try again in a minute, or paste your own Google Gemini API key in the sidebar."*
+3. A visitor can add **their own Gemini key** under Settings:
+   - It's stored only in that browser tab (`sessionStorage`).
+   - It's sent only as the `X-Gemini-API-Key` header to this site's API, and is never logged or cached.
+   - The backend creates request-scoped model clients for it, and the Groq fallback never uses the visitor's key.
 
 ---
 
-## Summary
-Implementing **Option 4** not only secures your budget but also serves as a strong talking point during job interviews, proving that you design applications with operational budgets, user experience, security, and graceful error handling in mind.
+## Where it lives
+
+| Control | Code |
+|---|---|
+| Passcode, sessions, rate limiter | `backend/core/auth.py`, `backend/main.py` |
+| Deadlines, fallback, quota messages | `backend/core/chains.py`, `backend/core/fallback.py` |
+| Semantic cache | `backend/core/cache.py` |
+| Own-key setting and quota banner | `web/src/components/Sidebar.tsx`, `web/src/components/MessageView.tsx` |
+| Tests | `tests/security/test_api_access_control.py`, `tests/security/test_redaction_all_paths.py` |

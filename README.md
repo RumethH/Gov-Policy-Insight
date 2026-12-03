@@ -6,6 +6,10 @@ A production-ready RAG (Retrieval-Augmented Generation) application for analysin
 
 The live demo runs entirely on Vercel's free Hobby plan: a React frontend and a FastAPI backend in one project.
 
+![chatGPI answering a question about NSW cyber incident reporting, with citation chips and a list of sources](docs/images/chatgpi-answer.jpg)
+
+**Architecture and design decisions:** [RAG_ARCHITECTURE.md](RAG_ARCHITECTURE.md) · **Cost and abuse controls:** [API_KEY_STRATEGY.md](API_KEY_STRATEGY.md) · **Deployment:** [VERCEL_DEPLOYMENT.md](VERCEL_DEPLOYMENT.md)
+
 ## 🚀 Overview
 
 Ask questions about public policy documents and get accurate, cited answers. Beyond a standard proof of concept, the system includes:
@@ -53,7 +57,7 @@ The 274 chunks and their Gemini embeddings live in `backend/index/`, with a SHA-
 8. **PII redaction**: Presidio redacts the full answer.
 9. **Cache and respond**: the redacted answer is cached and returned, or streamed word by word.
 
-More detail in [RAG_ARCHITECTURE.md](RAG_ARCHITECTURE.md).
+Design decisions, the security model and the request sequence are in [RAG_ARCHITECTURE.md](RAG_ARCHITECTURE.md).
 
 ## 📂 Project Structure
 

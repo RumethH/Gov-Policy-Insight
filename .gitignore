@@ -10,12 +10,11 @@ chroma_db/
 flashrank_models/__MACOSX/
 .vercel/
 
-# Project local files, screenshots, and supervisor configs
-API_KEY_STRATEGY.md
+# Local-only leftovers (not part of the project)
 requirements.txt.orig
 Screenshot 2026-05-30 at 6.02.39*.png
 supervisord.conf
-pytest.ini
+Dockerfile.prod
 
 .vercel
 .env*

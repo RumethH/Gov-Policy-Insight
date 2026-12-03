@@ -1,17 +1,34 @@
-# Migration Plan: EC2 → Vercel (FastAPI backend, then React frontend)
+# Migration: AWS EC2 → Vercel (completed December 2026)
 
-**Goal:** run chatGPI for ~$0/month on Vercel Hobby, with the 5 NSW policy PDFs preloaded, and with
-every existing safeguard (injection check, Presidio PII redaction, passcode gate, BYO key, quota
-fallback) kept or strengthened.
+**Goal:** run chatGPI for about $0/month on Vercel's Hobby plan, with the 5 NSW policy PDFs preloaded, and with every existing safeguard kept or strengthened: the injection check, Presidio PII redaction, the passcode gate, bring-your-own key and the quota fallback.
 
-**Deadline:** AWS credits expire ~21 days from 2026-11-26 (≈ 2026-12-17). EC2 stays live until the
-Vercel version is verified, then gets shut down a couple of days before expiry.
+**Starting point:**
+- A 1 GB EC2 instance (about $16/month) running Docker Compose behind Nginx.
+- A Streamlit UI and a FastAPI backend.
+- ChromaDB built on the server.
 
-| Week | Work | Production |
+## Outcome
+
+| | Before (EC2) | After (Vercel) |
 |---|---|---|
-| 1 | Part A: backend on Vercel; existing Streamlit pointed at it for testing | EC2 (unchanged) |
-| 2 | Part B: React frontend on the same Vercel project | EC2 (unchanged) |
-| 3 | Cutover: chat-gpi.com → Vercel, stop EC2, update docs | Vercel |
+| Monthly cost | ~$16 | ~$0 (free tiers) |
+| Frontend | Streamlit behind Nginx | React + Vite, static on Vercel's CDN, strict CSP |
+| Backend | FastAPI container | FastAPI as one serverless function (~410 MB of a 500 MB bundle) |
+| Vector search | ChromaDB on a server volume | Pre-built NumPy index committed with an integrity manifest |
+| Access control | Streamlit-side passcode + private Docker network | Server-side passcode, signed HttpOnly sessions, Redis-backed rate limits |
+| Redaction | Non-streamed answers only | Every path (plain, streamed, cached, fallback), forced on in production |
+| HTTPS | Certbot on the host | Vercel-managed certificates for chat-gpi.com |
+
+## What changed from the plan below
+
+The plan was carried out in two parts (backend, then frontend), followed by a domain cutover. Deploying real traffic surfaced issues that local tests with stubbed models couldn't:
+- **Free-tier rate limit:** `gemini-flash-latest` resolves to a model whose free tier allows 5 requests per minute, and the Gemini client sleeps through 429 retry delays (about 47 s). Production timed out at Vercel's 60 s limit. The fix: default to **Flash-Lite**, and put **hard deadlines** on every model call, treating 429s, timeouts and 503s as capacity errors.
+- **Login lockout:** the passcode rate limit counted successful logins, which could lock out several visitors on one network. Now only wrong passcodes count.
+- **Over-redaction:** Presidio redacted public names ("NSW", "TAFE") as locations and "OT" as a person. An allow-list fixed it.
+- **Exposed files:** Vercel's default static output exposed repository files. The site now serves only the built frontend.
+- **Missing cache folder:** a fresh clone crashed because the local SQLite cache folder didn't exist. The cache now creates it.
+
+The original plan follows, kept as written for reference.
 
 ---
 
