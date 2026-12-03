@@ -13,3 +13,4 @@ scripts
 requirements.txt.orig
 web/node_modules
 web/dist
+docs

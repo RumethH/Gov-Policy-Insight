@@ -1,4 +1,6 @@
-# AWS EC2 Production Deployment Guide 🚀
+# AWS EC2 Deployment Guide (previous setup) 🚀
+
+> **Archived.** chat-gpi.com moved to Vercel in December 2026. See [VERCEL_DEPLOYMENT.md](VERCEL_DEPLOYMENT.md) for the current deployment and [VERCEL_MIGRATION_PLAN.md](VERCEL_MIGRATION_PLAN.md) for why. This guide is kept as a reference for self-hosting with Docker Compose behind Nginx. The backend now serves its routes under `/api` and reads the document index from `backend/index/`, so a ChromaDB volume is no longer needed at runtime.
 
 This guide explains how to deploy the **Gov-Policy-Insight** application to an Amazon EC2 instance, secure it behind an **Nginx Reverse Proxy**, configure **SSL/TLS certificates with Certbot**, and restrict public network access for enterprise-grade security.
 

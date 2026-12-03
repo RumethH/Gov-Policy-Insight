@@ -9,12 +9,20 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 uvicorn backend.main:app --reload --port 8000
 ```
 
-**Run the frontend (Streamlit):**
+**Run the frontend (React, proxies `/api` to :8000):**
 ```bash
-streamlit run frontend/app.py
+npm --prefix web install
+npm --prefix web run dev
+```
+`VITE_USE_MOCK=true` runs it without a backend; `VITE_API_PROXY=https://chat-gpi.com` points it at the live API. The legacy Streamlit UI still runs with `CHATGPI_API_BASE_URL=http://localhost:8000 streamlit run frontend/app.py`.
+
+**Frontend tests and build:**
+```bash
+npm --prefix web test
+npm --prefix web run build
 ```
 
-**Run with Docker Compose (both services together):**
+**Run with Docker Compose (backend + legacy Streamlit UI):**
 ```bash
 docker-compose up --build
 ```
@@ -69,7 +77,7 @@ Copy `.env.example` to `.env`. Required keys:
 
 ## Architecture
 
-The app is a RAG system for querying NSW Government policy PDFs. There are two independent processes: a **FastAPI backend** (deployed to Vercel as `api/index.py`, see `VERCEL_DEPLOYMENT.md`) and a **Streamlit frontend**. All backend routes live under `/api`.
+The app is a RAG system for querying NSW Government policy PDFs. One Vercel project serves both parts: a **React frontend** (`web/`, built to `web/dist`) and a **FastAPI backend** (`api/index.py`). All backend routes live under `/api`; see `VERCEL_DEPLOYMENT.md` and `RAG_ARCHITECTURE.md`. The original Streamlit UI in `frontend/` is kept for local use and Docker Compose.
 
 ### RAG Pipeline (`backend/core/chains.py` — `RAGChain`)
 
@@ -77,7 +85,7 @@ Every query through `RAGChain.run()` follows this sequence:
 
 1. **Injection check** (`SecurityManager.check_injection`) — blacklist of prompt injection phrases; blocked queries return early.
 2. **Embedding** — pre-computes a single query embedding (reused across steps to save API calls).
-3. **Semantic cache lookup** (`SemanticCache.get`) — cosine similarity ≥ 0.95 against SQLite-stored embeddings; cache hit skips steps 4–6.
+3. **Semantic cache lookup** (`build_cache()` → Upstash Redis on Vercel, SQLite locally) — cosine similarity ≥ 0.95; a hit skips steps 4–7.
 4. **Multi-query rewrite** (`rewrite_query`) — generates `REWRITE_COUNT` (default 2) query variants via the LLM.
 5. **Parallel retrieval** — `ThreadPoolExecutor` fetches k=5 docs per query variant from `NumpyVectorStore` (`backend/core/vectorstore.py`, exact dot-product search over the committed index); original query reuses the pre-computed embedding.
 6. **Re-ranking** (`rerank_docs`) — FlashRank cross-encoder re-ranks the top 15 unique docs; top 5 pass to generation.
@@ -87,15 +95,13 @@ Every query through `RAGChain.run()` follows this sequence:
 
 Streaming never bypasses redaction: with `stream=True` the full answer is generated and redacted first, then replayed word by word. Cache hits are redacted again before returning.
 
-### Frontend (`frontend/`)
+### Frontend (`web/`)
 
-`frontend/app.py` is the Streamlit entrypoint. It delegates to `frontend/services/chat_service.py`, which defines three service implementations under a common `ChatService` protocol:
+React 19 + Vite + TypeScript. `web/src/api/client.ts` is the HTTP client: login, `GET /api/session`, and an SSE reader for `/api/chat/stream`. `web/src/state/useChat.ts` is a `useReducer` store whose conversations live in `sessionStorage` only. `web/src/state/documents.ts` turns `[file.pdf, Page N]` citations into chips. Model output is rendered with `react-markdown` + `rehype-sanitize` only; never use `dangerouslySetInnerHTML`. `vercel.json` sets a strict CSP (no inline scripts), so don't add inline `<script>` tags or third-party origins without updating it.
 
-- `MockChatService` — static local fallback, no API calls.
-- `LocalRAGChatService` — directly imports and calls `RAGChain` in-process; used when `service_mode == "local_rag"`.
-- `FastAPIChatService` — HTTP client to the FastAPI backend; used when `service_mode == "api"` (the Docker Compose deployment path).
+### Legacy frontend (`frontend/`)
 
-`build_chat_service(mode)` selects the implementation. In Docker, the frontend container sets `CHATGPI_API_BASE_URL=http://backend:8000` and uses `FastAPIChatService`.
+`frontend/app.py` is the original Streamlit UI. `FastAPIChatService` logs in through `/api/auth` and sends the Bearer token; `LocalRAGChatService` imports `RAGChain` in-process. It's used by Docker Compose and for local experiments, not by the live site.
 
 ### Ingestion (`backend/core/ingestion.py`)
 
