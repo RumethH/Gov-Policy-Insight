@@ -25,6 +25,9 @@ class SemanticCache:
         self._init_db()
 
     def _init_db(self):
+        # chroma_db/ isn't in git, so on a fresh clone the folder may not exist yet.
+        parent = os.path.dirname(os.path.abspath(self.db_path))
+        os.makedirs(parent, exist_ok=True)
         with sqlite3.connect(self.db_path) as conn:
             conn.execute("""
                 CREATE TABLE IF NOT EXISTS semantic_cache (
