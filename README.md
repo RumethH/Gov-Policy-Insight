@@ -4,7 +4,7 @@ A production-ready RAG (Retrieval-Augmented Generation) application for analysin
 
 **[Live Demo](https://chat-gpi.com)** — demo passcode: `nsw-policy-demo`
 
-> The live demo currently runs on AWS EC2 while it moves to Vercel. The backend in this repo is ready for Vercel's free Hobby plan; see [VERCEL_DEPLOYMENT.md](VERCEL_DEPLOYMENT.md).
+The live demo runs entirely on Vercel's free Hobby plan: a React frontend and a FastAPI backend in one project.
 
 ## 🚀 Overview
 
@@ -31,11 +31,11 @@ The 274 chunks and their Gemini embeddings live in `backend/index/`, with a SHA-
 
 ## 🛠️ Tech Stack
 
-- **Hosting:** [Vercel](https://vercel.com) (serverless FastAPI backend, free Hobby plan); Docker Compose for local or self-hosted runs
-- **Interface:** [Streamlit](https://streamlit.io/) (a React frontend is planned, see [VERCEL_MIGRATION_PLAN.md](VERCEL_MIGRATION_PLAN.md))
+- **Hosting:** [Vercel](https://vercel.com) (React frontend + serverless FastAPI backend, free Hobby plan)
+- **Interface:** [React](https://react.dev/) + [Vite](https://vite.dev/) + TypeScript (`web/`); the original [Streamlit](https://streamlit.io/) UI is kept in `frontend/` for local use
 - **API Framework:** [FastAPI](https://fastapi.tiangolo.com/)
 - **Orchestration:** [LangChain](https://www.langchain.com/)
-- **LLM / Embeddings:** Google Gemini Flash and `gemini-embedding-001`, with optional [Groq](https://groq.com) fallback
+- **LLM / Embeddings:** Google Gemini Flash-Lite (`gemini-flash-lite-latest`) and `gemini-embedding-001`, with optional [Groq](https://groq.com) fallback
 - **Vector Search:** NumPy exact search over a pre-built index (built locally with [ChromaDB](https://www.trychroma.com/))
 - **Reranker:** [FlashRank](https://github.com/PrithivirajDamodaran/FlashRank) (`ms-marco-TinyBERT-L-2-v2`)
 - **PII Redaction:** Microsoft Presidio with spaCy `en_core_web_md`
@@ -59,27 +59,32 @@ More detail in [RAG_ARCHITECTURE.md](RAG_ARCHITECTURE.md).
 
 ```text
 gov-policy-insight/
+├── web/                 # React frontend (Vite + TypeScript), served by Vercel
+│   └── src/             # Components, API client, chat state, styles, tests
 ├── api/index.py         # Vercel entrypoint (exposes the FastAPI app)
 ├── backend/
 │   ├── main.py          # API routes (/api/*), auth and rate-limit dependencies
 │   ├── index/           # Preloaded document index (embeddings, chunks, manifest)
 │   └── core/            # RAG chain, vector store, security, auth, cache, fallback LLM
-├── frontend/            # Streamlit application
+├── frontend/            # Original Streamlit UI (local use only)
 ├── flashrank_models/    # Re-ranker model (shipped with the backend)
 ├── data/                # Source PDFs (public policies)
 ├── scripts/             # Index export, audit and utility scripts
 ├── tests/               # Unit, integration, e2e, security and hallucination tests
-├── vercel.json          # Vercel function, routing and security-header config
-└── docker-compose.yml   # Local/self-hosted backend + frontend
+├── vercel.json          # Vercel build, function, routing and security-header config
+└── docker-compose.yml   # Self-hosted backend + Streamlit UI
 ```
 
 ## 🚦 Getting Started
 
-### 1. Prerequisites
-- Python 3.10+ (Vercel runs 3.12)
-- A [Google AI Studio API key](https://aistudio.google.com/app/apikey). Create it in a project **without a billing account** to stay on the free tier, where the key can't incur charges.
+You run two processes locally: the **FastAPI backend** on port 8000 and the **React frontend** on port 5173. The frontend's dev server forwards `/api` to the backend, so everything works on one address, just like on Vercel.
 
-### 2. Local Setup
+### 1. Prerequisites
+- **Python 3.10+** (3.12 recommended; Vercel uses 3.12)
+- **Node.js 20.19+ or 22.12+** (for the React frontend)
+- A **[Google AI Studio API key](https://aistudio.google.com/app/apikey)**. Create it in a project **without a billing account** to stay on the free tier, where the key can't incur charges.
+
+### 2. Set up the backend
 1. **Clone the repository:**
    ```bash
    git clone https://github.com/RumethH/Gov-Policy-Insight.git
@@ -92,36 +97,72 @@ gov-policy-insight/
    source .venv/bin/activate  # On Windows use `.venv\Scripts\activate`
    ```
 
-3. **Install dependencies** (backend, Streamlit, ingestion and test tools):
+3. **Install the Python dependencies** (backend, ingestion tools, tests and the optional Streamlit UI):
    ```bash
    pip install -r requirements-dev.txt
    ```
-   `requirements.txt` holds only the backend runtime that Vercel installs; keep it slim (500 MB bundle limit).
+   `requirements.txt` holds only the backend runtime that Vercel installs. Keep it slim: the Vercel bundle limit is 500 MB.
 
 4. **Configure environment variables:**
    ```bash
    cp .env.example .env
-   # Edit .env and set GOOGLE_API_KEY
    ```
-   The policy documents are already indexed, so no ingestion step is needed.
+   Then edit `.env` and set `GOOGLE_API_KEY`. Nothing else is required locally:
 
-### 3. Running the Application
+   | Variable | Locally | Notes |
+   |---|---|---|
+   | `GOOGLE_API_KEY` | **Required** | Gemini answers and query embeddings |
+   | `DEMO_PASSCODE` | Optional | Defaults to `nsw-policy-demo` |
+   | `SESSION_SECRET` | Optional | A random one is generated per run, so a backend restart logs you out |
+   | `UPSTASH_REDIS_REST_URL` / `_TOKEN` | Optional | Without them, the cache uses SQLite (`CACHE_DB_PATH`) and rate limits are kept in memory |
+   | `GROQ_API_KEY` | Optional | Free fallback model when Gemini's quota runs out |
 
-**Terminal 1 (Backend):**
+   The policy documents are already indexed in `backend/index/`, so there's no ingestion step.
+
+### 3. Set up the frontend
+```bash
+npm --prefix web install
+```
+
+### 4. Run it
+**Terminal 1 (backend):**
 ```bash
 uvicorn backend.main:app --reload --port 8000
 ```
 
-**Terminal 2 (Frontend):**
+**Terminal 2 (frontend):**
 ```bash
-CHATGPI_API_BASE_URL=http://localhost:8000 streamlit run frontend/app.py
+npm --prefix web run dev
 ```
 
-Open http://localhost:8501 and enter the passcode (`nsw-policy-demo` unless `DEMO_PASSCODE` is set). The backend checks the passcode and issues a session.
+Open **http://localhost:5173** and enter the passcode (`nsw-policy-demo` unless you set `DEMO_PASSCODE`). The backend checks it and sets a session cookie. Interactive API docs are at http://localhost:8000/api/docs (they're disabled in production).
+
+### Other ways to run the frontend
+- **Without the backend or an API key:** mock answers, useful for UI work. The mock passcode is `nsw-policy-demo`.
+  ```bash
+  VITE_USE_MOCK=true npm --prefix web run dev
+  ```
+- **Against the live Vercel API** instead of a local backend (uses the deployed demo's quota):
+  ```bash
+  VITE_API_PROXY=https://chat-gpi.com npm --prefix web run dev
+  ```
+- **The original Streamlit UI**, with the backend running:
+  ```bash
+  CHATGPI_API_BASE_URL=http://localhost:8000 streamlit run frontend/app.py
+  ```
+  Then open http://localhost:8501.
+
+### Troubleshooting
+- **Every question says "Something went wrong":** the backend terminal usually shows why. `API_KEY_INVALID` means Gemini rejected `GOOGLE_API_KEY`: create a new key and restart the backend.
+- **"The demo has reached its free AI usage limit":** the key's free quota is used up for now. Wait a minute, set `GROQ_API_KEY` for a fallback model, or use another key.
+- **Logged out after restarting the backend:** expected without a fixed `SESSION_SECRET` in `.env`.
+- **`npm` errors about the Node version:** install Node.js 20.19+ or 22.12+.
 
 ---
 
 ## 🐳 Running with Docker
+
+Docker Compose runs the backend with the original Streamlit UI (not the React app):
 
 ```bash
 docker-compose up --build
@@ -133,16 +174,16 @@ docker-compose up --build
 
 ## ☁️ Deployment (Vercel, ~$0/month)
 
-The FastAPI backend runs as a single Vercel Python function. Everything it needs ships in the deployment (about 410 MB of the 500 MB limit): the document index, the re-ranker model and the PII model.
+One Vercel project serves both parts. Vercel builds the React app from `web/` as static files, and runs the FastAPI backend as a single Python function under `/api`. Everything the backend needs ships in the deployment (about 410 MB of the 500 MB limit): the document index, the re-ranker model and the PII model. Pushing to `main` deploys to production automatically.
 
 | Service | Purpose | Cost |
 |---|---|---|
-| Vercel Hobby | Backend hosting | Free (non-commercial) |
+| Vercel Hobby | Frontend and backend hosting, HTTPS, custom domain | Free (non-commercial) |
 | Google AI Studio | Gemini answers and query embeddings | Free tier |
 | Upstash Redis | Semantic cache and rate limits | Free tier |
 | Groq *(optional)* | Fallback LLM when the Gemini quota runs out | Free tier |
 
-Step-by-step setup, required environment variables and smoke tests are in **[VERCEL_DEPLOYMENT.md](VERCEL_DEPLOYMENT.md)**. The previous AWS EC2 + Nginx setup is documented in [AWS_DEPLOYMENT.md](AWS_DEPLOYMENT.md).
+Step-by-step setup, required environment variables and smoke tests are in **[VERCEL_DEPLOYMENT.md](VERCEL_DEPLOYMENT.md)**. The previous AWS EC2 + Nginx setup is kept for reference in [AWS_DEPLOYMENT.md](AWS_DEPLOYMENT.md).
 
 ### 🛡️ Security Model
 
@@ -164,10 +205,10 @@ The backend is publicly reachable on Vercel, so its protections live in the appl
 ## 📖 Usage Guide
 
 ### Using the Web Interface
-1. Open the app and enter the demo passcode.
-2. Type a policy question (e.g. *"What are the cyber incident reporting requirements for NSW agencies?"*).
-3. Read the answer with its **Sources** (document and page).
-4. If the demo's daily quota is used up, add your own Gemini key under **Settings** in the sidebar. It's kept only for your browser session.
+1. Open the app and enter the demo passcode. The eye button shows what you've typed.
+2. Pick a suggested question or type your own (e.g. *"What are the cyber incident reporting requirements for NSW agencies?"*). The answer streams in with citation chips; open **Sources** for the document and page list.
+3. Open the sidebar with the panel button at the top left to see recent conversations, start a new chat, open **Settings** or sign out. Conversations are kept only in your browser tab.
+4. If the demo's free AI allowance is used up, add your own Gemini key under **Settings**. It's kept only for that browser tab.
 
 ### Using the API
 All routes are under `/api`.
@@ -210,11 +251,17 @@ An optional `X-Gemini-API-Key` header uses the caller's own Gemini key for that 
 
 ## 🧪 Running Tests
 
+**Backend:**
 ```bash
 pytest tests/
 ```
+Uses stubbed LLMs and needs no API key. Covers unit, integration, end-to-end, security (auth, rate limits, redaction on every path, prompt injection, index tampering, secret leakage) and hallucination checks (citations, faithfulness). Run one category with, for example, `pytest tests/security/`.
 
-The suite uses stubbed LLMs and needs no API key. It covers unit, integration, end-to-end, security (auth, rate limits, redaction on every path, prompt injection, index tampering, secret leakage) and hallucination checks (citations, faithfulness). Run one category with, for example, `pytest tests/security/`.
+**Frontend:**
+```bash
+npm --prefix web test
+```
+Vitest + Testing Library: the passcode flow, session expiry, streaming, citation chips, sanitising model output, the collapsible sidebar and the own-key setting. `npm --prefix web run build` type-checks and builds the production bundle.
 
 ---
 *Designed for enterprise and government standards, prioritising security, grounded answers and low running costs.*

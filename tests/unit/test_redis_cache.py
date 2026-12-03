@@ -92,3 +92,17 @@ def test_build_cache_without_upstash_on_vercel_is_disabled(monkeypatch) -> None:
     monkeypatch.delenv("UPSTASH_REDIS_REST_TOKEN", raising=False)
     monkeypatch.setenv("VERCEL", "1")
     assert isinstance(build_cache(), NullCache)
+
+
+@pytest.mark.unit
+def test_sqlite_cache_creates_missing_folder(tmp_path, monkeypatch) -> None:
+    """A fresh clone has no chroma_db/ folder; the local cache must still start."""
+    from backend.core.cache import SemanticCache
+
+    monkeypatch.setenv("GOOGLE_API_KEY", "test-key-not-used")
+    db_path = tmp_path / "chroma_db" / "cache.sqlite"
+    cache = SemanticCache(db_path=str(db_path))
+
+    cache.set("q", {"answer": "a", "citations": []}, query_embedding=[1.0, 0.0])
+    assert db_path.exists()
+    assert cache.get("q", query_embedding=[1.0, 0.0]) == {"answer": "a", "citations": []}
